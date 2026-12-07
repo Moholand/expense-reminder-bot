@@ -7,6 +7,7 @@ use Illuminate\Console\Attributes\Signature;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Redis;
 use Illuminate\Support\Sleep;
 use RuntimeException;
 use Throwable;
@@ -15,13 +16,15 @@ use Throwable;
 #[Description('Poll the Telegram Bot API for updates until polling is stopped')]
 class TelegramPoll extends Command
 {
+    public const POLLING_OFFSET_KEY = 'telegram:poll:offset';
+
     private const MAX_CONSECUTIVE_FAILURES = 3;
 
     private const RETRY_DELAY_SECONDS = 5;
 
     public function handle(): int
     {
-        $offset = 0;
+        $offset = $this->getSavedOffset();
         $consecutiveFailures = 0;
 
         while (true) {
@@ -49,6 +52,8 @@ class TelegramPoll extends Command
                 $this->processUpdate($update);
 
                 $offset = (int) $update['update_id'] + 1;
+
+                $this->saveOffset($offset);
             }
         }
 
@@ -62,7 +67,7 @@ class TelegramPoll extends Command
     {
         $timeout = (int) config('telegram.poll_timeout', 60);
 
-        $response = Http::timeout($timeout)->get($this->getUpdatesUrl(), [
+        $response = Http::timeout($timeout + 10)->get($this->getUpdatesUrl(), [
             'offset' => $offset,
             'timeout' => $timeout,
         ]);
@@ -92,5 +97,15 @@ class TelegramPoll extends Command
         $apiUrl = rtrim((string) config('telegram.api_url'), '/');
 
         return $apiUrl . config('telegram.bot_token') . '/getUpdates';
+    }
+
+    protected function getSavedOffset(): int
+    {
+        return (int) Redis::get(self::POLLING_OFFSET_KEY);
+    }
+
+    protected function saveOffset(int $offset): void
+    {
+        Redis::set(self::POLLING_OFFSET_KEY, (string) $offset);
     }
 }
