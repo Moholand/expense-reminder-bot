@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Console\Commands\TelegramPoll;
+use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Redis;
@@ -13,6 +14,8 @@ use Tests\TestCase;
 class TelegramPollTest extends TestCase
 {
     private const UPDATE_ID = 123456789;
+
+    private const CHAT_ID = 987654321;
 
     private const MESSAGE_TEXT = 'Hello bot';
 
@@ -90,6 +93,57 @@ class TelegramPollTest extends TestCase
         $this->assertSame((string) (self::UPDATE_ID + 1), Redis::get(TelegramPoll::POLLING_OFFSET_KEY));
     }
 
+    public function test_telegram_poll_replies_to_start_command_with_welcome_message(): void
+    {
+        Http::fakeSequence('https://api.telegram.org/bot*')
+            ->push(['ok' => true, 'result' => [$this->telegramUpdate('/start')]])
+            ->push(['ok' => true, 'result' => ['message_id' => 99]])
+            ->push(['ok' => true, 'result' => []]);
+
+        $this->artisan('telegram:poll')->run();
+
+        Http::assertSent(fn (Request $request) => $request->method() === 'POST'
+            && $request->url() === 'https://api.telegram.org/bottest-telegram-bot-token/sendMessage'
+            && (int) $request['chat_id'] === self::CHAT_ID
+            && $request['text'] === TelegramPoll::WELCOME_MESSAGE);
+
+        $this->assertSame((string) (self::UPDATE_ID + 1), Redis::get(TelegramPoll::POLLING_OFFSET_KEY));
+    }
+
+    public function test_telegram_poll_ignores_messages_that_are_not_start_command(): void
+    {
+        Http::fakeSequence('https://api.telegram.org/bot*')
+            ->push(['ok' => true, 'result' => [$this->telegramUpdate()]])
+            ->push(['ok' => true, 'result' => []]);
+
+        $this->artisan('telegram:poll')->run();
+
+        Http::assertNotSent(fn (Request $request) => str_ends_with($request->url(), '/sendMessage'));
+
+        $this->assertSame((string) (self::UPDATE_ID + 1), Redis::get(TelegramPoll::POLLING_OFFSET_KEY));
+    }
+
+    public function test_telegram_poll_does_not_advance_saved_offset_when_start_reply_fails(): void
+    {
+        $savedOffset = self::UPDATE_ID - 100;
+
+        Redis::set(TelegramPoll::POLLING_OFFSET_KEY, (string) $savedOffset);
+
+        Http::fakeSequence('https://api.telegram.org/bot*')
+            ->push(['ok' => true, 'result' => [$this->telegramUpdate('/start')]])
+            ->push(['ok' => false, 'description' => 'Bad Request'], 400);
+
+        try {
+            $this->artisan('telegram:poll')->run();
+
+            $this->fail('Expected sending the welcome message to fail.');
+        } catch (RuntimeException $exception) {
+            $this->assertSame('Telegram sendMessage failed with status code 400', $exception->getMessage());
+        }
+
+        $this->assertSame((string) $savedOffset, Redis::get(TelegramPoll::POLLING_OFFSET_KEY));
+    }
+
     public function test_telegram_poll_does_not_advance_saved_offset_when_update_processing_fails(): void
     {
         $savedOffset = self::UPDATE_ID - 100;
@@ -132,14 +186,14 @@ class TelegramPollTest extends TestCase
         Sleep::assertSleptTimes(2);
     }
 
-    private function telegramUpdate(): array
+    private function telegramUpdate(string $messageText = self::MESSAGE_TEXT): array
     {
         return [
             'update_id' => self::UPDATE_ID,
             'message' => [
                 'message_id' => 42,
-                'text' => self::MESSAGE_TEXT,
-                'chat' => ['id' => 987654321],
+                'text' => $messageText,
+                'chat' => ['id' => self::CHAT_ID],
             ],
         ];
     }

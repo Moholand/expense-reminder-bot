@@ -18,6 +18,8 @@ class TelegramPoll extends Command
 {
     public const POLLING_OFFSET_KEY = 'telegram:poll:offset';
 
+    public const WELCOME_MESSAGE = 'سلام! به ربات یادآوری هزینه‌ها خوش آمدید.';
+
     private const MAX_CONSECUTIVE_FAILURES = 3;
 
     private const RETRY_DELAY_SECONDS = 5;
@@ -67,7 +69,7 @@ class TelegramPoll extends Command
     {
         $timeout = (int) config('telegram.poll_timeout', 60);
 
-        $response = Http::timeout($timeout + 10)->get($this->getUpdatesUrl(), [
+        $response = Http::timeout($this->httpTimeout())->get($this->getUpdatesUrl(), [
             'offset' => $offset,
             'timeout' => $timeout,
         ]);
@@ -82,14 +84,32 @@ class TelegramPoll extends Command
     }
 
     /**
-     * Process a single Telegram update by logging its id and message text.
+     * Process a single Telegram update by logging it and replying to the start command.
      */
     protected function processUpdate(array $update): void
     {
+        $messageText = $update['message']['text'] ?? null;
+
         Log::info('Telegram update received.', [
             'update_id' => $update['update_id'],
-            'message_text' => $update['message']['text'] ?? null,
+            'message_text' => $messageText,
         ]);
+
+        if ($messageText === '/start') {
+            $this->sendWelcomeMessage($update['message']['chat']['id']);
+        }
+    }
+
+    protected function sendWelcomeMessage(int $chatId): void
+    {
+        $response = Http::timeout($this->httpTimeout())->post($this->getSendMessageUrl(), [
+            'chat_id' => $chatId,
+            'text' => self::WELCOME_MESSAGE,
+        ]);
+
+        if (! $response->successful() || $response->json('ok') !== true) {
+            throw new RuntimeException('Telegram sendMessage failed with status code ' . $response->status());
+        }
     }
 
     protected function getUpdatesUrl(): string
@@ -97,6 +117,18 @@ class TelegramPoll extends Command
         $apiUrl = rtrim((string) config('telegram.api_url'), '/');
 
         return $apiUrl . config('telegram.bot_token') . '/getUpdates';
+    }
+
+    protected function getSendMessageUrl(): string
+    {
+        $apiUrl = rtrim((string) config('telegram.api_url'), '/');
+
+        return $apiUrl . config('telegram.bot_token') . '/sendMessage';
+    }
+
+    protected function httpTimeout(): int
+    {
+        return (int) config('telegram.poll_timeout', 60) + 10;
     }
 
     protected function getSavedOffset(): int
