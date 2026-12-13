@@ -123,7 +123,7 @@ class TelegramPollTest extends TestCase
         $this->assertSame((string) (self::UPDATE_ID + 1), Redis::get(TelegramPoll::POLLING_OFFSET_KEY));
     }
 
-    public function test_telegram_poll_does_not_advance_saved_offset_when_start_reply_fails(): void
+    public function test_telegram_poll_retries_transient_send_message_failure_then_advances_offset(): void
     {
         $savedOffset = self::UPDATE_ID - 100;
 
@@ -131,17 +131,44 @@ class TelegramPollTest extends TestCase
 
         Http::fakeSequence('https://api.telegram.org/bot*')
             ->push(['ok' => true, 'result' => [$this->telegramUpdate('/start')]])
+            ->push(['ok' => false, 'description' => 'Bad Request'], 400)
+            ->push(['ok' => true, 'result' => ['message_id' => 99]])
+            ->push(['ok' => true, 'result' => []]);
+
+        $this->artisan('telegram:poll')->run();
+
+        $requests = Http::recorded();
+        $sendMessageRequests = $requests
+            ->filter(fn (array $pair) => $pair[0]->method() === 'POST')
+            ->values();
+
+        $this->assertCount(2, $sendMessageRequests);
+        $this->assertSame((string) (self::UPDATE_ID + 1), Redis::get(TelegramPoll::POLLING_OFFSET_KEY));
+        Sleep::assertSleptTimes(3);
+    }
+
+    public function test_telegram_poll_exits_with_failure_without_advancing_offset_when_update_retries_are_exhausted(): void
+    {
+        $savedOffset = self::UPDATE_ID - 100;
+
+        Redis::set(TelegramPoll::POLLING_OFFSET_KEY, (string) $savedOffset);
+
+        Http::fakeSequence('https://api.telegram.org/bot*')
+            ->push(['ok' => true, 'result' => [$this->telegramUpdate('/start')]])
+            ->push(['ok' => false, 'description' => 'Bad Request'], 400)
+            ->push(['ok' => false, 'description' => 'Bad Request'], 400)
             ->push(['ok' => false, 'description' => 'Bad Request'], 400);
 
-        try {
-            $this->artisan('telegram:poll')->run();
+        $this->artisan('telegram:poll')->assertFailed();
 
-            $this->fail('Expected sending the welcome message to fail.');
-        } catch (RuntimeException $exception) {
-            $this->assertSame('Telegram sendMessage failed with status code 400', $exception->getMessage());
-        }
+        $requests = Http::recorded();
+        $sendMessageRequests = $requests
+            ->filter(fn (array $pair) => $pair[0]->method() === 'POST')
+            ->values();
 
+        $this->assertCount(3, $sendMessageRequests);
         $this->assertSame((string) $savedOffset, Redis::get(TelegramPoll::POLLING_OFFSET_KEY));
+        Sleep::assertSleptTimes(2);
     }
 
     public function test_telegram_poll_does_not_advance_saved_offset_when_update_processing_fails(): void
@@ -150,22 +177,20 @@ class TelegramPollTest extends TestCase
 
         Redis::set(TelegramPoll::POLLING_OFFSET_KEY, (string) $savedOffset);
 
+        Log::spy();
         Log::shouldReceive('info')
-            ->once()
+            ->times(3)
             ->andThrow(new RuntimeException('Unable to process Telegram update.'));
 
         Http::fakeSequence('https://api.telegram.org/bot*')
             ->push(['ok' => true, 'result' => [$this->telegramUpdate()]]);
 
-        try {
-            $this->artisan('telegram:poll')->run();
+        $this->artisan('telegram:poll')->assertFailed();
 
-            $this->fail('Expected processing the Telegram update to fail.');
-        } catch (RuntimeException $exception) {
-            $this->assertSame('Unable to process Telegram update.', $exception->getMessage());
-        }
+        Log::shouldHaveReceived('info')->times(3);
 
         $this->assertSame((string) $savedOffset, Redis::get(TelegramPoll::POLLING_OFFSET_KEY));
+        Sleep::assertSleptTimes(2);
     }
 
     public function test_telegram_poll_retries_with_a_delay_after_a_telegram_request_failure(): void

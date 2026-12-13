@@ -22,6 +22,8 @@ class TelegramPoll extends Command
 
     private const MAX_CONSECUTIVE_FAILURES = 3;
 
+    private const MAX_UPDATE_ATTEMPTS = 3;
+
     private const RETRY_DELAY_SECONDS = 5;
 
     public function __construct(
@@ -59,11 +61,39 @@ class TelegramPoll extends Command
             $consecutiveFailures = 0;
 
             foreach ($updates as $update) {
-                $this->processor->process($update);
+                if (! $this->processUpdate($update)) {
+                    return self::FAILURE;
+                }
 
                 $offset = (int) $update['update_id'] + 1;
                 $this->offsetStore->save($offset);
             }
         }
+    }
+
+    private function processUpdate(array $update): bool
+    {
+        for ($attempt = 1; $attempt <= self::MAX_UPDATE_ATTEMPTS; $attempt++) {
+            try {
+                $this->processor->process($update);
+
+                return true;
+            } catch (Throwable $exception) {
+                Log::error('Telegram update processing failed.', [
+                    'update_id' => $update['update_id'] ?? null,
+                    'attempt' => $attempt,
+                    'max_attempts' => self::MAX_UPDATE_ATTEMPTS,
+                    'exception' => $exception::class,
+                ]);
+
+                if ($attempt >= self::MAX_UPDATE_ATTEMPTS) {
+                    return false;
+                }
+
+                Sleep::sleep(self::RETRY_DELAY_SECONDS);
+            }
+        }
+
+        return false;
     }
 }
