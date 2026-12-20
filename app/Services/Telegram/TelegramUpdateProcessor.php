@@ -2,6 +2,7 @@
 
 namespace App\Services\Telegram;
 
+use App\Models\User;
 use App\Repositories\TelegramUserRepository;
 use Illuminate\Support\Facades\Log;
 
@@ -12,6 +13,7 @@ class TelegramUpdateProcessor
     public function __construct(
         private readonly TelegramApiClient $telegram,
         private readonly TelegramUserRepository $users,
+        private readonly TelegramExpenseService $expenses,
     ) {}
 
     public function process(array $update): void
@@ -24,29 +26,42 @@ class TelegramUpdateProcessor
             'message_text' => $messageText,
         ]);
 
-        $this->persistTelegramUser($message['from'] ?? null);
+        $user = $this->persistTelegramUser($message['from'] ?? null);
 
         if ($messageText === '/start') {
             $this->telegram->sendMessage(
                 (int) $message['chat']['id'],
                 self::WELCOME_MESSAGE,
             );
+
+            return;
+        }
+
+        if (
+            $user !== null
+            && is_string($messageText)
+            && $this->expenses->isExpenseCommand($messageText)
+        ) {
+            $this->telegram->sendMessage(
+                (int) $message['chat']['id'],
+                $this->expenses->handle($user, $messageText),
+            );
         }
     }
 
-    private function persistTelegramUser(mixed $telegramUser): void
+    private function persistTelegramUser(mixed $telegramUser): ?User
     {
         if (! is_array($telegramUser)) {
-            return;
+            return null;
         }
 
         $telegramId = $this->telegramUserId($telegramUser['id'] ?? null);
 
         if ($telegramId === null) {
-            return;
+            return null;
         }
 
-        $this->users->save($telegramId, [
+        return $this->users->save($telegramId, [
             'first_name' => $this->profileField($telegramUser['first_name'] ?? null),
             'last_name' => $this->profileField($telegramUser['last_name'] ?? null),
             'username' => $this->profileField($telegramUser['username'] ?? null),
