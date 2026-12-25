@@ -7,7 +7,7 @@ use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
-#[Fillable(['user_id', 'title', 'amount', 'due_at'])]
+#[Fillable(['user_id', 'title', 'amount', 'due_at', 'reminded_at'])]
 class Expense extends Model
 {
     use HasFactory;
@@ -17,6 +17,7 @@ class Expense extends Model
         return [
             'amount' => 'integer',
             'due_at' => 'datetime',
+            'reminded_at' => 'datetime',
         ];
     }
 

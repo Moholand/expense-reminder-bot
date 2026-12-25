@@ -25,4 +25,20 @@ class ExpenseRepository
             ->orderBy('due_at')
             ->get();
     }
+
+    public function dueUnreminded(DateTimeInterface $moment): Collection
+    {
+        return Expense::query()
+            ->where('due_at', '<=', $moment)
+            ->whereNull('reminded_at')
+            ->orderBy('due_at')
+            ->get();
+    }
+
+    public function markReminded(Expense $expense, DateTimeInterface $remindedAt): Expense
+    {
+        $expense->update(['reminded_at' => $remindedAt]);
+
+        return $expense;
+    }
 }

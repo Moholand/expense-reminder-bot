@@ -14,6 +14,7 @@ return new class extends Migration
             $table->string('title');
             $table->unsignedBigInteger('amount');
             $table->dateTime('due_at');
+            $table->dateTime('reminded_at')->nullable();
             $table->timestamps();
         });
     }
